@@ -444,8 +444,28 @@ void _glfwPlatformGetMonitorContentScale(_GLFWmonitor* monitor,
 
     if (!monitor->ns.screen)
     {
-        _glfwInputError(GLFW_PLATFORM_ERROR,
-                        "Cocoa: Cannot query content scale without screen");
+        // _glfwPollMonitorsNS calls the monitor callback before every monitor
+        // has its screen, and AppKit may list a display later than
+        // CoreGraphics does. Nothing calls the callback again once the screen
+        // is there, so the scale has to be the right one already.
+        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(monitor->ns.displayID);
+        const size_t width = CGDisplayModeGetWidth(mode);
+        const size_t height = CGDisplayModeGetHeight(mode);
+        if (width == 0 || height == 0)
+        {
+            CGDisplayModeRelease(mode);
+            _glfwInputError(GLFW_PLATFORM_ERROR,
+                            "Cocoa: Cannot query content scale without screen");
+            return;
+        }
+
+        if (xscale)
+            *xscale = (float) CGDisplayModeGetPixelWidth(mode) / width;
+        if (yscale)
+            *yscale = (float) CGDisplayModeGetPixelHeight(mode) / height;
+
+        CGDisplayModeRelease(mode);
+        return;
     }
 
     const NSRect points = [monitor->ns.screen frame];

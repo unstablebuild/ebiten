@@ -4,9 +4,10 @@
 .PHONY: test test-e2e build-windows
 
 # The keyboard-layout tests link Carbon to load layouts the user has not
-# enabled, so they sit behind a build tag rather than in every build.
+# enabled, and the monitor tests need a cgo bridge into GLFW, so they sit
+# behind build tags rather than in every build.
 test:
-	go test -tags glfwlayout ./internal/ui/ ./internal/glfw/ ./
+	go test -tags glfwlayout,glfwmonitor ./internal/ui/ ./internal/glfw/ ./
 
 # On Linux this needs a headless X server, setxkbmap, and the window managers
 # and the Wayland compositor the cursor tests run under:

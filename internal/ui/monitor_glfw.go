@@ -145,22 +145,7 @@ func (m *monitors) update() error {
 		}
 
 		// TODO: Detect the update of the content scale by SetContentScaleCallback (#2343).
-		contentScale := 1.0
-
-		// Keep calling GetContentScale until the returned scale is 0 (#2051).
-		// Retry this at most 5 times to avoid an infinite loop.
-		for i := 0; i < 5; i++ {
-			// An error can happen e.g. when entering a screensaver on Windows (#2488).
-			sx, _, err := m.GetContentScale()
-			if err != nil {
-				continue
-			}
-			if sx == 0 {
-				continue
-			}
-			contentScale = float64(sx)
-			break
-		}
+		contentScale := validContentScale(m.GetContentScale)
 
 		videoMode, err := m.GetVideoMode()
 		if err != nil {
@@ -191,4 +176,24 @@ func (m *monitors) update() error {
 
 	atomic.StoreInt32(&m.updateCalled, 1)
 	return nil
+}
+
+// validContentScale returns the horizontal scale that get reports, or 1 if
+// get keeps failing or reporting a scale no monitor can have.
+func validContentScale(get func() (float32, float32, error)) float64 {
+	// Keep calling get while the returned scale is 0 (#2051) or NaN, which
+	// no comparison holds for.
+	// Retry this at most 5 times to avoid an infinite loop.
+	for i := 0; i < 5; i++ {
+		// An error can happen e.g. when entering a screensaver on Windows (#2488).
+		sx, _, err := get()
+		if err != nil {
+			continue
+		}
+		if !(sx > 0) {
+			continue
+		}
+		return float64(sx)
+	}
+	return 1
 }
