@@ -13,8 +13,9 @@ test:
 # and the Wayland compositor the cursor tests run under:
 #   apt install xvfb x11-xkb-utils twm openbox sway xwayland foot
 # A test whose programs are missing is skipped, as are those that need sway
-# when run as root, which sway refuses. On macOS the tests show windows and
-# move the cursor on the screen of whoever runs them.
+# when run as root, which sway refuses. On macOS the tests show windows, move
+# the cursor and briefly connect virtual displays on the machine of whoever
+# runs them.
 test-e2e:
 	go test -tags e2e ./internal/glfw/ ./internal/ui/
 

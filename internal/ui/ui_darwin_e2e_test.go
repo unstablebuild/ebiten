@@ -2,17 +2,20 @@
 // SPDX-FileCopyrightText: 2026 The Ebitengine Authors
 
 // macOS has no headless window server to run these against: they show
-// windows on the screen and move the cursor of whoever is at the machine,
-// which the e2e tag stands for.
+// windows on the screen, move the cursor and connect displays of whoever is
+// at the machine, which the e2e tag stands for.
 
 //go:build darwin && !ios && e2e
 
 package ui
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"image"
 	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -204,6 +207,156 @@ func TestCursorOutside(t *testing.T) {
 				return cursorAt(tt.at, tt.outside)
 			})
 		})
+	}
+}
+
+func TestDeviceScaleFactorWhenDisplayConnects(t *testing.T) {
+	// UserInterface.init runs once in a process, and TestCursorOutside runs
+	// it, so the test runs in a process of its own. Its virtual displays go
+	// away with it, should the test fail halfway.
+	const ownProcess = "EBITENGINE_TEST_OWN_PROCESS"
+	if os.Getenv(ownProcess) == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
+		cmd.Env = append(os.Environ(), ownProcess+"=1")
+		out, err := cmd.CombinedOutput()
+		t.Logf("%s", out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(out, []byte("--- SKIP")) {
+			t.Skip("skipped in its own process")
+		}
+		return
+	}
+
+	var (
+		displays []*glfw.VirtualDisplay
+		skip     error
+	)
+	t.Cleanup(func() {
+		onMainThread(t, func() error {
+			for _, d := range displays {
+				d.Release()
+			}
+			glfw.RestoreDisplays()
+			return nil
+		})
+	})
+	onMainThread(t, func() error {
+		u := &UserInterface{}
+		if err := u.init(); err != nil {
+			return fmt.Errorf("init: %w", err)
+		}
+
+		monitorOf := func(id uint32) (*Monitor, error) {
+			for _, m := range theMonitors.append(nil) {
+				cid, err := m.m.GetCocoaMonitor()
+				if err != nil {
+					return nil, fmt.Errorf("GetCocoaMonitor: %w", err)
+				}
+				if uint32(cid) == id {
+					return m, nil
+				}
+			}
+			return nil, nil
+		}
+		// waitFor waits for cond, the events that macOS sends on a display
+		// change coming in meanwhile.
+		waitFor := func(cond func() (bool, error), each func() error) error {
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				ok, err := cond()
+				if ok || err != nil {
+					return err
+				}
+				if time.Now().After(deadline) {
+					return os.ErrDeadlineExceeded
+				}
+				if each != nil {
+					if err := each(); err != nil {
+						return err
+					}
+				}
+				if err := glfw.WaitEventsTimeout(0.1); err != nil {
+					return fmt.Errorf("WaitEventsTimeout: %w", err)
+				}
+			}
+		}
+		notTakenIn := errors.New("macOS took no virtual display in")
+		// connect connects a display and waits for the monitor callback to
+		// give it a monitor.
+		connect := func(serial uint32) (*glfw.VirtualDisplay, error) {
+			d, err := glfw.NewVirtualDisplay(serial)
+			if err != nil {
+				return nil, err
+			}
+			displays = append(displays, d)
+			// CoreGraphics may not list the display as online yet, and
+			// fails to place it until it does.
+			var placeErr error
+			err = waitFor(func() (bool, error) {
+				m, err := monitorOf(d.ID)
+				return m != nil, err
+			}, func() error {
+				placeErr = d.Place()
+				return nil
+			})
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				if placeErr != nil {
+					return nil, placeErr
+				}
+				if !glfw.ScreenListsDisplay(d.ID) {
+					return nil, notTakenIn
+				}
+				return nil, fmt.Errorf("no monitor for display %d, which AppKit has a screen for", d.ID)
+			}
+			return d, err
+		}
+
+		master, err := connect(1)
+		if errors.Is(err, glfw.ErrNoVirtualDisplays) || errors.Is(err, notTakenIn) {
+			skip = err
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		mirror, err := connect(2)
+		if err != nil {
+			return err
+		}
+		if err := mirror.Mirror(master); err != nil {
+			return err
+		}
+		if err := waitFor(func() (bool, error) { return !glfw.ScreenListsDisplay(mirror.ID), nil }, nil); err != nil {
+			return fmt.Errorf("AppKit still has a screen for display %d, which mirrors %d: %w", mirror.ID, master.ID, err)
+		}
+
+		// The monitor callback for this display reads the scale of the
+		// mirror too, which has no screen.
+		if _, err := connect(3); err != nil {
+			return err
+		}
+		if glfw.ScreenListsDisplay(mirror.ID) {
+			return fmt.Errorf("AppKit has a screen again for display %d, which mirrors %d", mirror.ID, master.ID)
+		}
+		if m, err := monitorOf(mirror.ID); m == nil || err != nil {
+			return fmt.Errorf("no monitor for display %d, which mirrors %d: %v", mirror.ID, master.ID, err)
+		}
+
+		for _, m := range theMonitors.append(nil) {
+			id, err := m.m.GetCocoaMonitor()
+			if err != nil {
+				return fmt.Errorf("GetCocoaMonitor: %w", err)
+			}
+			if got, want := m.DeviceScaleFactor(), glfw.DisplayModeScale(uint32(id)); got != want {
+				t.Errorf("DeviceScaleFactor() of display %d = %v, want %v", id, got, want)
+			}
+		}
+		return nil
+	})
+	if skip != nil {
+		t.Skip(skip)
 	}
 }
 
